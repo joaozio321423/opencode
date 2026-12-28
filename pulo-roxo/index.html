@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Pulo Roxo Online</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; overflow: hidden; background: #17082b; color: #fff; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #menu {
+      position: fixed; inset: 0; z-index: 3; display: grid; place-items: center;
+      background: radial-gradient(circle at 50% 20%, #5a1d9a, #12051f 65%);
+    }
+    #card { width: min(420px, calc(100vw - 28px)); padding: 22px; border: 3px solid #a86bf5; border-radius: 22px; background: #23103e; box-shadow: 0 20px 60px #0008; }
+    h1 { margin: 0 0 14px; text-align: center; color: #ffd23f; font-size: clamp(38px, 11vw, 64px); letter-spacing: 2px; }
+    label { display: block; margin-top: 10px; font-weight: 800; }
+    input { width: 100%; margin-top: 6px; border: 2px solid #a86bf5; border-radius: 10px; background: #fff; color: #241239; padding: 12px; font-size: 16px; }
+    button { width: 100%; margin-top: 14px; border: 0; border-radius: 12px; padding: 13px; background: #7b2fd6; color: white; font: 900 16px system-ui; cursor: pointer; }
+    #hud { position: fixed; left: 12px; right: 12px; top: 12px; z-index: 2; display: flex; justify-content: space-between; pointer-events: none; text-shadow: 0 2px 3px #000; }
+    #chat { position: fixed; left: 12px; bottom: 12px; z-index: 2; display: none; gap: 6px; width: min(430px, calc(100vw - 24px)); }
+    #chat input { margin: 0; }
+    #chat button { width: 92px; margin: 0; }
+  </style>
+</head>
+<body>
+  <div id="menu">
+    <div id="card">
+      <h1>PULO ROXO</h1>
+      <label>Seu apelido
+        <input id="name" maxlength="16" value="Herói" autocomplete="nickname">
+      </label>
+      <label>Nome da sala
+        <input id="room" maxlength="24" value="aventura" autocomplete="off">
+      </label>
+      <button id="play">Entrar na aventura</button>
+    </div>
+  </div>
+  <canvas id="game"></canvas>
+  <div id="hud"><strong id="status">Offline</strong><strong id="stars">Estrelas: 0</strong></div>
+  <div id="chat"><input id="message" maxlength="120" placeholder="Mensagem da sala"><button id="send">Enviar</button></div>
+
+  <script>
+    const canvas = document.getElementById("game")
+    const context = canvas.getContext("2d")
+    const menu = document.getElementById("menu")
+    const status = document.getElementById("status")
+    const starsLabel = document.getElementById("stars")
+    const chat = document.getElementById("chat")
+    const players = new Map()
+    let socket
+    let selfId
+    let roomStars = 0
+    let keys = {}
+    let me = { x: 120, y: 300, vx: 0, vy: 0, grounded: false }
+    let lastSent = 0
+    let stars = [{ x: 420, y: 260 }, { x: 720, y: 380 }, { x: 980, y: 220 }]
+    let collected = new Set()
+
+    function resize() {
+      const ratio = Math.min(devicePixelRatio || 1, 2)
+      canvas.width = innerWidth * ratio
+      canvas.height = innerHeight * ratio
+      context.setTransform(ratio, 0, 0, ratio, 0, 0)
+    }
+    addEventListener("resize", resize)
+    resize()
+
+    function send(payload) {
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload))
+    }
+
+    document.getElementById("play").onclick = connect
+    document.getElementById("send").onclick = sendChat
+    document.getElementById("message").onkeydown = (event) => {
+      if (event.key === "Enter") sendChat()
+    }
+
+    function connect() {
+      const name = document.getElementById("name").value.trim() || "Herói"
+      const room = document.getElementById("room").value.trim() || "aventura"
+      const protocol = location.protocol === "https:" ? "wss:" : "ws:"
+      socket = new WebSocket(`${protocol}//${location.host}`)
+      socket.onopen = () => {
+        send({ type: "join", name, room, color: "#7b2fd6" })
+        menu.style.display = "none"
+        chat.style.display = "flex"
+        status.textContent = `Sala: ${room}`
+      }
+      socket.onmessage = (event) => {
+        const message = JSON.parse(event.data)
+        if (message.type === "joined") selfId = message.id
+        if (message.type === "players") {
+          const ids = new Set(message.players.map((player) => player.id))
+          for (const id of [...players.keys()]) if (!ids.has(id)) players.delete(id)
+          for (const player of message.players) if (player.id !== selfId) players.set(player.id, player)
+        }
+        if (message.type === "move" && message.id !== selfId) {
+          const player = players.get(message.id)
+          if (player) { player.x = message.x; player.y = message.y }
+        }
+        if (message.type === "star") {
+          roomStars = message.stars
+          starsLabel.textContent = `Estrelas coletadas: ${roomStars}`
+        }
+        if (message.type === "chat") addChat(`${message.name}: ${message.text}`)
+      }
+      socket.onclose = () => {
+        status.textContent = "Conexão perdida"
+        menu.style.display = "grid"
+      }
+    }
+
+    function sendChat() {
+      const input = document.getElementById("message")
+      if (!input.value.trim()) return
+      send({ type: "chat", text: input.value.trim() })
+      input.value = ""
+    }
+
+    function addChat(text) {
+      const element = document.createElement("div")
+      element.textContent = text
+      element.style.cssText = "position:fixed;z-index:5;left:12px;bottom:70px;padding:8px 10px;background:#0009;border-radius:8px"
+      document.body.appendChild(element)
+      setTimeout(() => element.remove(), 4000)
+    }
+
+    addEventListener("keydown", (event) => { keys[event.key.toLowerCase()] = true })
+    addEventListener("keyup", (event) => { keys[event.key.toLowerCase()] = false })
+
+    function rect(x, y, width, height, color) {
+      context.fillStyle = color
+      context.fillRect(x, y, width, height)
+    }
+
+    function star(x, y) {
+      context.save()
+      context.translate(x, y)
+      context.rotate(performance.now() / 700)
+      context.fillStyle = "#ffd23f"
+      context.beginPath()
+      for (let i = 0; i < 10; i++) {
+        const angle = i * Math.PI / 5 - Math.PI / 2
+        const radius = i % 2 ? 9 : 22
+        context.lineTo(Math.cos(angle) * radius, Math.sin(angle) * radius)
+      }
+      context.closePath()
+      context.fill()
+      context.restore()
+    }
+
+    function playerDraw(player, name, color) {
+      context.fillStyle = color
+      context.beginPath()
+      context.arc(player.x, player.y - 28, 24, 0, Math.PI * 2)
+      context.fill()
+      context.fillStyle = "#fff"
+      context.beginPath()
+      context.arc(player.x - 8, player.y - 34, 5, 0, Math.PI * 2)
+      context.arc(player.x + 8, player.y - 34, 5, 0, Math.PI * 2)
+      context.fill()
+      context.fillStyle = "#241239"
+      context.font = "900 13px system-ui"
+      context.textAlign = "center"
+      context.fillText(name, player.x, player.y - 62)
+    }
+
+    function update(delta) {
+      const left = keys.a || keys.arrowleft
+      const right = keys.d || keys.arrowright
+      if (left) me.vx -= 1000 * delta
+      if (right) me.vx += 1000 * delta
+      me.vx *= Math.pow(0.001, delta)
+      me.vx = Math.max(-260, Math.min(260, me.vx))
+      if ((keys[" "] || keys.w || keys.arrowup) && me.grounded) {
+        me.vy = -620
+        me.grounded = false
+      }
+      me.vy += 1500 * delta
+      me.x = Math.max(24, Math.min(innerWidth - 24, me.x + me.vx * delta))
+      me.y += me.vy * delta
+      const ground = innerHeight - 92
+      if (me.y >= ground) {
+        me.y = ground
+        me.vy = 0
+        me.grounded = true
+      }
+
+      for (let index = 0; index < stars.length; index++) {
+        if (collected.has(index)) continue
+        const item = stars[index]
+        if (Math.hypot(me.x - item.x, me.y - item.y) < 45) {
+          collected.add(index)
+          send({ type: "star" })
+        }
+      }
+
+      if (performance.now() - lastSent > 50) {
+        send({ type: "move", x: me.x, y: me.y })
+        lastSent = performance.now()
+      }
+    }
+
+    let previous = performance.now()
+    function frame(now) {
+      const delta = Math.min((now - previous) / 1000, 0.032)
+      previous = now
+      if (socket?.readyState === WebSocket.OPEN) update(delta)
+
+      const gradient = context.createLinearGradient(0, 0, 0, innerHeight)
+      gradient.addColorStop(0, "#6a2db1")
+      gradient.addColorStop(1, "#24103f")
+      context.fillStyle = gradient
+      context.fillRect(0, 0, innerWidth, innerHeight)
+
+      context.fillStyle = "#67c96b"
+      context.fillRect(0, innerHeight - 92, innerWidth, 92)
+      context.fillStyle = "#4e2d7d"
+      context.fillRect(0, innerHeight - 92, innerWidth, 12)
+
+      for (let index = 0; index < stars.length; index++) if (!collected.has(index)) star(stars[index].x, stars[index].y)
+
+      playerDraw(me, document.getElementById("name").value, "#7b2fd6")
+      for (const player of players.values()) playerDraw(player, player.name, player.color)
+      requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
+  </script>
+</body>
+</html>
